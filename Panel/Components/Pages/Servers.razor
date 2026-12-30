@@ -1,0 +1,625 @@
+@page "/servers"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@using System.Net.Http.Json
+@using System.Text.Json
+@inject IHttpClientFactory HttpClientFactory
+@implements IDisposable
+
+<PageTitle>Servidores — Panel</PageTitle>
+
+<h1>Servidores</h1>
+<p class="page-subtitle">Un servidor es sólo nombre + nota. Las instancias de redundancia/balanceo (cada una con su Swagger) se cargan adentro de cada servidor.</p>
+
+@if (_error is not null)
+{
+    <div class="alert alert-error">@_error</div>
+}
+
+<div class="card add-server-card">
+    <h2>Agregar servidor</h2>
+    <EditForm Model="_newServer" OnValidSubmit="AddServerAsync" class="add-server-form">
+        <DataAnnotationsValidator />
+        <div class="form-row">
+            <label>
+                Nombre
+                <InputText @bind-Value="_newServer.Name" placeholder="mi-servidor" />
+            </label>
+            <label class="grow">
+                Nota
+                <InputText @bind-Value="_newServer.Note" placeholder="opcional" />
+            </label>
+            <button type="submit" class="btn-primary" disabled="@_addingServer">
+                @(_addingServer ? "Agregando…" : "Agregar")
+            </button>
+        </div>
+        <ValidationSummary class="validation-summary" />
+    </EditForm>
+</div>
+
+<div class="card">
+    @if (_loading)
+    {
+        <p>Cargando…</p>
+    }
+    else if (_servers.Count == 0)
+    {
+        <p class="empty-state">Todavía no hay servidores cargados.</p>
+    }
+    else
+    {
+        <table class="servers-table">
+            <thead>
+                <tr>
+                    <th></th>
+                    <th>Nombre</th>
+                    <th>Nota</th>
+                    <th>Estado</th>
+                    <th>Instancias</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var server in _servers)
+                {
+                    var online = server.Instances.Any(i => i.Online);
+                    <tr>
+                        <td>
+                            <button class="btn-expand" @onclick="() => ToggleServerExpanded(server.Name)" title="Ver instancias">
+                                @(_expandedServers.Contains(server.Name) ? "▾" : "▸")
+                            </button>
+                        </td>
+                        <td class="server-name">@server.Name</td>
+                        <td class="server-note">@(server.Note ?? "—")</td>
+                        <td>
+                            <span class="status-badge @(online ? "status-online" : "status-offline")">
+                                @(online ? "En línea" : "Sin conexión")
+                            </span>
+                        </td>
+                        <td>@server.Instances.Count</td>
+                        <td class="actions-cell">
+                            <button class="btn-danger" @onclick="() => DeleteServerAsync(server.Name)" disabled="@_busyServer.Contains(server.Name)">
+                                Eliminar
+                            </button>
+                        </td>
+                    </tr>
+                    @if (_expandedServers.Contains(server.Name))
+                    {
+                        <tr class="instances-row">
+                            <td></td>
+                            <td colspan="5">
+                                <div class="instances-panel">
+                                    @{ var instanceModel = GetNewInstanceModel(server.Name); }
+                                    <EditForm Model="instanceModel" OnValidSubmit="() => AddInstanceAsync(server.Name)" class="add-instance-form">
+                                        <DataAnnotationsValidator />
+                                        <div class="form-row">
+                                            <label>
+                                                Etiqueta
+                                                <InputText @bind-Value="instanceModel.Name" placeholder="opcional" />
+                                            </label>
+                                            <label class="grow">
+                                                Swagger URL
+                                                <InputText @bind-Value="instanceModel.SwaggerUrl" placeholder="https://host/swagger/v1/swagger.json" />
+                                            </label>
+                                            <button type="submit" class="btn-primary" disabled="@_busyServer.Contains(server.Name)">
+                                                Agregar instancia
+                                            </button>
+                                        </div>
+                                        <ValidationSummary class="validation-summary" />
+                                    </EditForm>
+
+                                    @if (server.Instances.Count == 0)
+                                    {
+                                        <p class="empty-state">Sin instancias todavía.</p>
+                                    }
+                                    else
+                                    {
+                                        <table class="instances-table">
+                                            <thead>
+                                                <tr>
+                                                    <th>Etiqueta</th>
+                                                    <th>Estado</th>
+                                                    <th>Último chequeo</th>
+                                                    <th>Último refresco</th>
+                                                    <th></th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach (var instance in server.Instances)
+                                                {
+                                                    <tr>
+                                                        <td>
+                                                            <div class="server-name">@(instance.Name ?? instance.Id)</div>
+                                                            <div class="server-url">@instance.SwaggerUrl</div>
+                                                        </td>
+                                                        <td>
+                                                            <span class="status-badge @(instance.Online ? "status-online" : "status-offline")">
+                                                                @(instance.Online ? "En línea" : "Sin conexión")
+                                                            </span>
+                                                        </td>
+                                                        <td>@FormatTimestamp(instance.LastCheckedUtc)</td>
+                                                        <td>@FormatTimestamp(instance.LastEndpointsRefreshUtc)</td>
+                                                        <td class="actions-cell">
+                                                            <button class="btn-secondary" @onclick="() => RefreshInstanceAsync(server.Name, instance.Id)" disabled="@_busyInstance.Contains(InstanceKey(server.Name, instance.Id))">
+                                                                Actualizar
+                                                            </button>
+                                                            <button class="btn-danger" @onclick="() => DeleteInstanceAsync(server.Name, instance.Id)" disabled="@_busyInstance.Contains(InstanceKey(server.Name, instance.Id))">
+                                                                Eliminar
+                                                            </button>
+                                                        </td>
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                    }
+
+                                    <h3 class="endpoints-heading">Endpoints</h3>
+                                    @{ var endpointGroups = GetEndpointGroups(server); }
+                                    @if (endpointGroups.Count == 0)
+                                    {
+                                        <p class="empty-state">Sin endpoints detectados todavía.</p>
+                                    }
+                                    else
+                                    {
+                                        <table class="endpoints-group-table">
+                                            <thead>
+                                                <tr>
+                                                    <th></th>
+                                                    <th>Endpoint</th>
+                                                    <th>Instancias</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach (var group in endpointGroups)
+                                                {
+                                                    var key = EndpointGroupKey(server.Name, group.Method, group.Path);
+                                                    <tr>
+                                                        <td>
+                                                            <button class="btn-expand" @onclick="() => ToggleEndpointExpanded(key)" title="Ver instancias">
+                                                                @(_expandedEndpoints.Contains(key) ? "▾" : "▸")
+                                                            </button>
+                                                        </td>
+                                                        <td>
+                                                            <span class="http-method method-@group.Method.ToLowerInvariant()">@group.Method</span>
+                                                            <span class="endpoint-path">@group.Path</span>
+                                                        </td>
+                                                        <td>@group.Instances.Count</td>
+                                                    </tr>
+                                                    @if (_expandedEndpoints.Contains(key))
+                                                    {
+                                                        var policyState = GetPolicyState(server, group);
+                                                        <tr class="endpoint-instances-row">
+                                                            <td></td>
+                                                            <td colspan="2">
+                                                                <div class="policy-control">
+                                                                    <label>
+                                                                        Ruteo
+                                                                        <select @bind="policyState.Mode" @bind:after="() => SavePolicyAsync(server.Name, group, policyState)">
+                                                                            <option value="RoundRobin">Round-robin</option>
+                                                                            <option value="Preferred">Instancia preferida</option>
+                                                                        </select>
+                                                                    </label>
+                                                                    @if (policyState.Mode == "Preferred")
+                                                                    {
+                                                                        <label>
+                                                                            Instancia
+                                                                            <select @bind="policyState.PreferredInstanceId" @bind:after="() => SavePolicyAsync(server.Name, group, policyState)">
+                                                                                <option value="">(elegir)</option>
+                                                                                @foreach (var inst in group.Instances)
+                                                                                {
+                                                                                    <option value="@inst.Id">@(inst.Name ?? inst.Id)</option>
+                                                                                }
+                                                                            </select>
+                                                                        </label>
+                                                                    }
+                                                                    @if (_savingPolicy.Contains(key))
+                                                                    {
+                                                                        <span class="policy-saving">Guardando…</span>
+                                                                    }
+                                                                </div>
+                                                                <ul class="instance-ref-list">
+                                                                    @foreach (var inst in group.Instances)
+                                                                    {
+                                                                        <li>
+                                                                            <span class="status-badge @(inst.Online ? "status-online" : "status-offline")">
+                                                                                @(inst.Online ? "En línea" : "Sin conexión")
+                                                                            </span>
+                                                                            <span class="server-name">@(inst.Name ?? inst.Id)</span>
+                                                                            <span class="server-url">@inst.SwaggerUrl</span>
+                                                                            @if (policyState.Mode == "Preferred" && policyState.PreferredInstanceId == inst.Id)
+                                                                            {
+                                                                                <span class="policy-preferred-tag">preferida</span>
+                                                                            }
+                                                                        </li>
+                                                                    }
+                                                                </ul>
+                                                            </td>
+                                                        </tr>
+                                                    }
+                                                }
+                                            </tbody>
+                                        </table>
+                                    }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    }
+</div>
+
+@code {
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private List<ServerEntryDto> _servers = [];
+    private readonly HashSet<string> _expandedServers = [];
+    private readonly HashSet<string> _expandedEndpoints = [];
+    private readonly HashSet<string> _busyServer = [];
+    private readonly HashSet<string> _busyInstance = [];
+    private readonly HashSet<string> _savingPolicy = [];
+    private readonly Dictionary<string, NewInstanceModel> _newInstanceModels = [];
+    private readonly Dictionary<string, EndpointPolicyUiState> _policyStates = [];
+    private NewServerModel _newServer = new();
+    private bool _loading = true;
+    private bool _addingServer;
+    private string? _error;
+    private PeriodicTimer? _timer;
+    private CancellationTokenSource? _cts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadServersAsync();
+
+        _cts = new CancellationTokenSource();
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        _ = PollAsync(_cts.Token);
+    }
+
+    private async Task PollAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (_timer is not null && await _timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await LoadServersAsync(showSpinner: false);
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Esperado al salir de la página — se cancela el timer en Dispose.
+        }
+    }
+
+    private async Task LoadServersAsync(bool showSpinner = true)
+    {
+        if (showSpinner) _loading = true;
+        try
+        {
+            var client = HttpClientFactory.CreateClient("Backend");
+            var result = await client.GetFromJsonAsync<List<ServerEntryDto>>("/api/servers", JsonOptions);
+            _servers = result ?? [];
+            _error = null;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "No se pudo conectar con el backend.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task AddServerAsync()
+    {
+        _addingServer = true;
+        _error = null;
+        try
+        {
+            var client = HttpClientFactory.CreateClient("Backend");
+            var response = await client.PostAsJsonAsync("/api/servers", new { name = _newServer.Name, note = _newServer.Note }, JsonOptions);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _newServer = new NewServerModel();
+                await LoadServersAsync(showSpinner: false);
+            }
+            else
+            {
+                _error = await response.Content.ReadAsStringAsync();
+            }
+        }
+        catch (HttpRequestException)
+        {
+            _error = "No se pudo conectar con el backend.";
+        }
+        finally
+        {
+            _addingServer = false;
+        }
+    }
+
+    private async Task DeleteServerAsync(string name)
+    {
+        _busyServer.Add(name);
+        try
+        {
+            var client = HttpClientFactory.CreateClient("Backend");
+            await client.DeleteAsync($"/api/servers/{Uri.EscapeDataString(name)}");
+            _expandedServers.Remove(name);
+            _newInstanceModels.Remove(name);
+            await LoadServersAsync(showSpinner: false);
+        }
+        catch (HttpRequestException)
+        {
+            _error = "No se pudo conectar con el backend.";
+        }
+        finally
+        {
+            _busyServer.Remove(name);
+        }
+    }
+
+    private NewInstanceModel GetNewInstanceModel(string serverName)
+    {
+        if (!_newInstanceModels.TryGetValue(serverName, out var model))
+        {
+            model = new NewInstanceModel();
+            _newInstanceModels[serverName] = model;
+        }
+        return model;
+    }
+
+    private EndpointPolicyUiState GetPolicyState(ServerEntryDto server, EndpointGroup group)
+    {
+        var key = EndpointGroupKey(server.Name, group.Method, group.Path);
+        if (!_policyStates.TryGetValue(key, out var state))
+        {
+            var existing = server.EndpointPolicies.FirstOrDefault(p =>
+                string.Equals(p.Method, group.Method, StringComparison.OrdinalIgnoreCase) && p.Path == group.Path);
+
+            state = new EndpointPolicyUiState
+            {
+                Mode = existing?.Mode ?? "RoundRobin",
+                PreferredInstanceId = existing?.PreferredInstanceId,
+            };
+            _policyStates[key] = state;
+        }
+        return state;
+    }
+
+    private async Task SavePolicyAsync(string serverName, EndpointGroup group, EndpointPolicyUiState state)
+    {
+        if (state.Mode == "Preferred" && string.IsNullOrEmpty(state.PreferredInstanceId))
+        {
+            return;
+        }
+
+        var key = EndpointGroupKey(serverName, group.Method, group.Path);
+        _savingPolicy.Add(key);
+        try
+        {
+            var client = HttpClientFactory.CreateClient("Backend");
+            var response = await client.PutAsJsonAsync(
+                $"/api/servers/{Uri.EscapeDataString(serverName)}/endpoints/policy",
+                new
+                {
+                    method = group.Method,
+                    path = group.Path,
+                    mode = state.Mode,
+                    preferredInstanceId = state.Mode == "Preferred" ? state.PreferredInstanceId : null,
+                },
+                JsonOptions);
+
+            if (response.IsSuccessStatusCode)
+            {
+                await LoadServersAsync(showSpinner: false);
+            }
+            else
+            {
+                _error = await response.Content.ReadAsStringAsync();
+            }
+        }
+        catch (HttpRequestException)
+        {
+            _error = "No se pudo conectar con el backend.";
+        }
+        finally
+        {
+            _savingPolicy.Remove(key);
+        }
+    }
+
+    private async Task AddInstanceAsync(string serverName)
+    {
+        _busyServer.Add(serverName);
+        try
+        {
+            var model = GetNewInstanceModel(serverName);
+            var client = HttpClientFactory.CreateClient("Backend");
+            var response = await client.PostAsJsonAsync(
+                $"/api/servers/{Uri.EscapeDataString(serverName)}/instances",
+                new { name = model.Name, swaggerUrl = model.SwaggerUrl },
+                JsonOptions);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _newInstanceModels[serverName] = new NewInstanceModel();
+                _expandedServers.Add(serverName);
+                await LoadServersAsync(showSpinner: false);
+            }
+            else
+            {
+                _error = await response.Content.ReadAsStringAsync();
+            }
+        }
+        catch (HttpRequestException)
+        {
+            _error = "No se pudo conectar con el backend.";
+        }
+        finally
+        {
+            _busyServer.Remove(serverName);
+        }
+    }
+
+    private async Task RefreshInstanceAsync(string serverName, string instanceId)
+    {
+        var key = InstanceKey(serverName, instanceId);
+        _busyInstance.Add(key);
+        try
+        {
+            var client = HttpClientFactory.CreateClient("Backend");
+            await client.PostAsync($"/api/servers/{Uri.EscapeDataString(serverName)}/instances/{Uri.EscapeDataString(instanceId)}/refresh", content: null);
+            await LoadServersAsync(showSpinner: false);
+        }
+        catch (HttpRequestException)
+        {
+            _error = "No se pudo conectar con el backend.";
+        }
+        finally
+        {
+            _busyInstance.Remove(key);
+        }
+    }
+
+    private async Task DeleteInstanceAsync(string serverName, string instanceId)
+    {
+        var key = InstanceKey(serverName, instanceId);
+        _busyInstance.Add(key);
+        try
+        {
+            var client = HttpClientFactory.CreateClient("Backend");
+            await client.DeleteAsync($"/api/servers/{Uri.EscapeDataString(serverName)}/instances/{Uri.EscapeDataString(instanceId)}");
+            await LoadServersAsync(showSpinner: false);
+        }
+        catch (HttpRequestException)
+        {
+            _error = "No se pudo conectar con el backend.";
+        }
+        finally
+        {
+            _busyInstance.Remove(key);
+        }
+    }
+
+    private void ToggleServerExpanded(string name)
+    {
+        if (!_expandedServers.Add(name))
+        {
+            _expandedServers.Remove(name);
+        }
+    }
+
+    private void ToggleEndpointExpanded(string key)
+    {
+        if (!_expandedEndpoints.Add(key))
+        {
+            _expandedEndpoints.Remove(key);
+        }
+    }
+
+    private static string InstanceKey(string serverName, string instanceId) => $"{serverName}::{instanceId}";
+
+    private static string EndpointGroupKey(string serverName, string method, string path) => $"{serverName}::{method}::{path}";
+
+    private static List<EndpointGroup> GetEndpointGroups(ServerEntryDto server)
+    {
+        var groups = new Dictionary<(string Method, string Path), List<InstanceEntryDto>>();
+
+        foreach (var instance in server.Instances)
+        {
+            foreach (var endpoint in instance.Endpoints)
+            {
+                var key = (endpoint.Method, endpoint.Path);
+                if (!groups.TryGetValue(key, out var instances))
+                {
+                    instances = [];
+                    groups[key] = instances;
+                }
+                instances.Add(instance);
+            }
+        }
+
+        return groups
+            .Select(kvp => new EndpointGroup { Method = kvp.Key.Method, Path = kvp.Key.Path, Instances = kvp.Value })
+            .OrderBy(g => g.Path, StringComparer.Ordinal)
+            .ThenBy(g => g.Method, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    private static string FormatTimestamp(DateTimeOffset? timestamp) =>
+        timestamp is null ? "—" : timestamp.Value.ToLocalTime().ToString("dd/MM HH:mm:ss");
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _timer?.Dispose();
+    }
+
+    private sealed class NewServerModel
+    {
+        [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "Falta el nombre.")]
+        public string Name { get; set; } = "";
+
+        public string? Note { get; set; }
+    }
+
+    private sealed class NewInstanceModel
+    {
+        public string? Name { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "Falta la URL de Swagger.")]
+        public string SwaggerUrl { get; set; } = "";
+    }
+
+    private sealed class EndpointPolicyUiState
+    {
+        public string Mode { get; set; } = "RoundRobin";
+        public string? PreferredInstanceId { get; set; }
+    }
+
+    private sealed record ServerEntryDto
+    {
+        public required string Name { get; init; }
+        public string? Note { get; init; }
+        public List<InstanceEntryDto> Instances { get; init; } = [];
+        public List<EndpointPolicyDto> EndpointPolicies { get; init; } = [];
+    }
+
+    private sealed record EndpointPolicyDto
+    {
+        public required string Method { get; init; }
+        public required string Path { get; init; }
+        public string Mode { get; init; } = "RoundRobin";
+        public string? PreferredInstanceId { get; init; }
+    }
+
+    private sealed record InstanceEntryDto
+    {
+        public required string Id { get; init; }
+        public string? Name { get; init; }
+        public required string SwaggerUrl { get; init; }
+        public bool Online { get; init; }
+        public DateTimeOffset? LastCheckedUtc { get; init; }
+        public DateTimeOffset? LastEndpointsRefreshUtc { get; init; }
+        public List<EndpointInfoDto> Endpoints { get; init; } = [];
+    }
+
+    private sealed record EndpointInfoDto
+    {
+        public required string Method { get; init; }
+        public required string Path { get; init; }
+    }
+
+    private sealed record EndpointGroup
+    {
+        public required string Method { get; init; }
+        public required string Path { get; init; }
+        public required List<InstanceEntryDto> Instances { get; init; }
+    }
+}

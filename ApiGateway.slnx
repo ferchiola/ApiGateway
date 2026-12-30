@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/Backend/">
+    <Project Path="Backend/ApiGateway.Backend.csproj" />
+  </Folder>
+  <Folder Name="/Panel/">
+    <Project Path="Panel/ApiGateway.csproj" />
+  </Folder>
+</Solution>

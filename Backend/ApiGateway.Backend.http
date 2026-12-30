@@ -1,0 +1,11 @@
+@ApiGateway.Backend_HostAddress = http://localhost:5157
+
+POST {{ApiGateway.Backend_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "username": "admin",
+  "password": "admin"
+}
+
+###

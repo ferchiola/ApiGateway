@@ -1,0 +1,8 @@
+bin/
+obj/
+*.user
+.vs/
+*.DotSettings.user
+
+# Telemetría generada en runtime, no versionar
+Backend/stats.json

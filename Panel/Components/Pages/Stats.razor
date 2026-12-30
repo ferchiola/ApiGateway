@@ -1,0 +1,230 @@
+@page "/stats"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@using System.Net.Http.Json
+@using System.Text.Json
+@inject IHttpClientFactory HttpClientFactory
+@implements IDisposable
+
+<PageTitle>Estadísticas — Panel</PageTitle>
+
+<h1>Estadísticas</h1>
+<p class="page-subtitle">Status codes devueltos por día, agrupados por servidor, instancia y endpoint.</p>
+
+@if (_error is not null)
+{
+    <div class="alert alert-error">@_error</div>
+}
+
+<div class="card">
+    <div class="stats-toolbar">
+        <label>
+            Fecha
+            @if (_availableDates.Count == 0)
+            {
+                <select disabled>
+                    <option>(sin datos todavía)</option>
+                </select>
+            }
+            else
+            {
+                <select value="@_selectedDate" @onchange="OnDateChangedAsync">
+                    @foreach (var date in _availableDates)
+                    {
+                        <option value="@date">@date</option>
+                    }
+                </select>
+            }
+        </label>
+        <button class="btn-secondary" @onclick="() => LoadAllAsync()" disabled="@_loading">
+            Actualizar
+        </button>
+    </div>
+
+    @if (_loading)
+    {
+        <p>Cargando…</p>
+    }
+    else if (_stats.Count == 0)
+    {
+        <p class="empty-state">Sin pedidos registrados para esta fecha.</p>
+    }
+    else
+    {
+        <table class="stats-table">
+            <thead>
+                <tr>
+                    <th>Servidor</th>
+                    <th>Instancia</th>
+                    <th>Endpoint</th>
+                    <th>Status</th>
+                    <th>Cantidad</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var stat in _stats)
+                {
+                    <tr>
+                        <td class="server-name">@stat.ServerName</td>
+                        <td>@GetInstanceLabel(stat.ServerName, stat.InstanceId)</td>
+                        <td>
+                            <span class="http-method method-@stat.Method.ToLowerInvariant()">@stat.Method</span>
+                            <span class="endpoint-path">@stat.Path</span>
+                        </td>
+                        <td>
+                            <span class="status-code-badge @StatusClass(stat.StatusCode)">@stat.StatusCode</span>
+                        </td>
+                        <td>@stat.Count</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+
+@code {
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private List<string> _availableDates = [];
+    private string _selectedDate = "";
+    private List<EndpointStatusStatDto> _stats = [];
+    private Dictionary<(string ServerName, string InstanceId), string> _instanceNames = [];
+    private bool _loading = true;
+    private string? _error;
+    private PeriodicTimer? _timer;
+    private CancellationTokenSource? _cts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAllAsync();
+
+        _cts = new CancellationTokenSource();
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(20));
+        _ = PollAsync(_cts.Token);
+    }
+
+    private async Task PollAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (_timer is not null && await _timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await LoadAllAsync(showSpinner: false);
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Esperado al salir de la página — se cancela el timer en Dispose.
+        }
+    }
+
+    private async Task LoadAllAsync(bool showSpinner = true)
+    {
+        if (showSpinner) _loading = true;
+        try
+        {
+            var client = HttpClientFactory.CreateClient("Backend");
+            var dates = await client.GetFromJsonAsync<List<string>>("/api/stats/dates", JsonOptions) ?? [];
+            _availableDates = dates;
+
+            if (string.IsNullOrEmpty(_selectedDate) || !_availableDates.Contains(_selectedDate))
+            {
+                _selectedDate = _availableDates.FirstOrDefault() ?? DateTimeOffset.UtcNow.ToString("yyyy-MM-dd");
+            }
+
+            await LoadInstanceNamesAsync(client);
+            await LoadStatsForSelectedDateAsync(client);
+            _error = null;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "No se pudo conectar con el backend.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadInstanceNamesAsync(HttpClient client)
+    {
+        var servers = await client.GetFromJsonAsync<List<ServerSummaryDto>>("/api/servers", JsonOptions) ?? [];
+        _instanceNames = servers
+            .SelectMany(s => s.Instances.Select(i => (s.Name, i)))
+            .ToDictionary(x => (x.Name, x.i.Id), x => x.i.Name ?? x.i.Id);
+    }
+
+    private string GetInstanceLabel(string serverName, string instanceId) =>
+        _instanceNames.TryGetValue((serverName, instanceId), out var name) ? name : instanceId;
+
+    private async Task LoadStatsForSelectedDateAsync(HttpClient client)
+    {
+        var result = await client.GetFromJsonAsync<List<EndpointStatusStatDto>>(
+            $"/api/stats?date={Uri.EscapeDataString(_selectedDate)}", JsonOptions);
+
+        _stats = (result ?? [])
+            .OrderByDescending(s => s.StatusCode)
+            .ThenByDescending(s => s.Count)
+            .ToList();
+    }
+
+    private async Task OnDateChangedAsync(ChangeEventArgs args)
+    {
+        _selectedDate = args.Value?.ToString() ?? _selectedDate;
+        _loading = true;
+        try
+        {
+            var client = HttpClientFactory.CreateClient("Backend");
+            await LoadStatsForSelectedDateAsync(client);
+            _error = null;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "No se pudo conectar con el backend.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private static string StatusClass(int statusCode) => statusCode switch
+    {
+        >= 200 and < 300 => "status-2xx",
+        >= 300 and < 400 => "status-3xx",
+        >= 400 and < 500 => "status-4xx",
+        >= 500 => "status-5xx",
+        _ => "status-other",
+    };
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _timer?.Dispose();
+    }
+
+    private sealed record EndpointStatusStatDto
+    {
+        public required string Date { get; init; }
+        public required string ServerName { get; init; }
+        public required string InstanceId { get; init; }
+        public required string Method { get; init; }
+        public required string Path { get; init; }
+        public required int StatusCode { get; init; }
+        public required long Count { get; init; }
+    }
+
+    private sealed record ServerSummaryDto
+    {
+        public required string Name { get; init; }
+        public List<InstanceSummaryDto> Instances { get; init; } = [];
+    }
+
+    private sealed record InstanceSummaryDto
+    {
+        public required string Id { get; init; }
+        public string? Name { get; init; }
+    }
+}
