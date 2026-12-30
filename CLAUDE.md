@@ -57,7 +57,7 @@ Infraestructura más abajo.
   — resuelve el Id a su Name actual cruzando con `GET /api/servers` —, endpoint, status code
   coloreado por rango, cantidad), ordenada por status code descendente y luego cantidad
   descendente. Polling cada 20s.
-- Estilo visual inspirado en `bmros.com.ar` (paleta roja `#e40a18`/negro, fuente Lato) — ver
+- Estilo visual inspirado en un sitio corporativo (paleta roja `#e40a18`/negro, fuente Lato) — ver
   `Panel/wwwroot/app.css`.
 
 ### Backend — Servidores/Instancias (`Backend/Servers/`)
